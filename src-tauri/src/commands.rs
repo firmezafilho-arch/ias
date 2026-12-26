@@ -63,7 +63,7 @@ pub async fn vault_connect(state: State<'_, AppState>, key: String, label: Strin
     match probe_entry(&state, &entry.id).await {
         Ok(updated) => Ok(updated),
         Err(e) => {
-            tracing::warn!(id = %entry.id, error = %e, "probe inicial falhou; chave ficou guardada");
+            tracing::warn!(id = %entry.id, error = %detect::scrub(&e.to_string()), "probe inicial falhou; chave ficou guardada");
             Ok(entry)
         }
     }
@@ -88,14 +88,15 @@ async fn probe_entry(state: &AppState, id: &str) -> AppResult<VaultEntry> {
     } else {
         llm::probe_candidates(&state.http, &guess.candidates, &secret).await
     };
-    drop(secret);
     if result.ok {
-        vault::update_probe(&state.db, id, &result.provider, &result.model, &result.note)
+        drop(secret);
+        vault::update_probe(&state.db, id, &result.provider, &result.model, &detect::scrub(&result.note))
     } else {
         let note = result
             .error
-            .map(|e| clip_note(&e))
+            .map(|e| clip_note(&detect::redact(&e, &secret)))
             .unwrap_or_else(|| "Probe não confirmou o provedor.".into());
+        drop(secret);
         vault::update_probe(&state.db, id, &row.provider, &row.model, &note)
     }
 }
@@ -117,7 +118,9 @@ pub async fn vault_test(state: State<'_, AppState>, id: String) -> AppResult<Cha
         return Err(AppError::Invalid("Ainda não reconheci o provedor desta chave. Tente detectar de novo.".into()));
     }
     let secret = vault::read_secret(&state.data_dir, &id)?;
-    let result = llm::test_connection(&state.http, &row.provider, &secret, &row.model).await;
+    let mut result = llm::test_connection(&state.http, &row.provider, &secret, &row.model).await;
+    result.reply = detect::redact(&result.reply, &secret);
+    result.error = result.error.map(|e| detect::redact(&e, &secret));
     drop(secret);
     state.db.vault_index_set_test(
         &id,
@@ -182,7 +185,7 @@ pub async fn get_diagnostics(state: State<'_, AppState>) -> AppResult<Diagnostic
 
 #[tauri::command]
 pub fn log_from_ui(level: String, message: String) {
-    let message: String = message.chars().take(2000).collect();
+    let message: String = detect::scrub(&message).chars().take(2000).collect();
     match level.as_str() {
         "error" => tracing::error!(target: "ui", "{message}"),
         "warn" => tracing::warn!(target: "ui", "{message}"),

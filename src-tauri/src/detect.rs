@@ -39,11 +39,78 @@ pub fn mask(key: &str) -> String {
     format!("{start}…{end}")
 }
 
-pub fn redact(text: &str, key: &str) -> String {
-    if key.is_empty() {
-        return text.to_string();
+fn urlencoding_lite(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
     }
-    text.replace(key, "[chave]")
+    out
+}
+
+fn secret_patterns() -> &'static [regex::Regex] {
+    static PATTERNS: std::sync::OnceLock<Vec<regex::Regex>> = std::sync::OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        [
+            r"sk-ant-[A-Za-z0-9_\-]{6,}",
+            r"sk-or-[A-Za-z0-9_\-]{6,}",
+            r"sk-proj-[A-Za-z0-9_\-*]{6,}",
+            r"sk-svcacct-[A-Za-z0-9_\-]{6,}",
+            r"sk-[A-Za-z0-9_\-*]{12,}",
+            r"AIza[A-Za-z0-9_\-]{10,}",
+            r"AQ\.[A-Za-z0-9_\-]{10,}",
+            r"gsk_[A-Za-z0-9_\-]{8,}",
+            r"xai-[A-Za-z0-9_\-]{8,}",
+            r"pplx-[A-Za-z0-9_\-]{8,}",
+            r"csk-[A-Za-z0-9_\-]{8,}",
+            r"fw_[A-Za-z0-9_\-]{8,}",
+            r"nvapi-[A-Za-z0-9_\-]{8,}",
+            r"hf_[A-Za-z0-9_\-]{8,}",
+            r"tgp_v1_[A-Za-z0-9_\-]{8,}",
+            r"tgo_v1_[A-Za-z0-9_\-]{8,}",
+            r"(?i)bearer\s+[A-Za-z0-9_\-\.]{8,}",
+            r"(?i)(?:api[_-]?key|x-api-key|key)=([^&\s]+)",
+        ]
+        .into_iter()
+        .map(|p| regex::Regex::new(p).expect("padrão de chave"))
+        .collect()
+    })
+}
+
+/// Remove formatos conhecidos de API key, mesmo sem conhecer a chave atual.
+pub fn scrub(text: &str) -> String {
+    let mut out = text.to_string();
+    for re in secret_patterns() {
+        out = re.replace_all(&out, "[chave]").into_owned();
+    }
+    out
+}
+
+/// Tira a chave (e prefixos/sufixos longos dela) de qualquer texto mostrado ou gravado.
+pub fn redact(text: &str, key: &str) -> String {
+    let mut out = text.to_string();
+    let key = key.trim();
+    if !key.is_empty() {
+        out = out.replace(key, "[chave]");
+        let encoded = urlencoding_lite(key);
+        if encoded != key {
+            out = out.replace(&encoded, "[chave]");
+        }
+        let chars: Vec<char> = key.chars().collect();
+        if chars.len() >= 8 {
+            for n in (8..=chars.len()).rev() {
+                let prefix: String = chars[..n].iter().collect();
+                let suffix: String = chars[chars.len() - n..].iter().collect();
+                out = out.replace(&prefix, "[chave]");
+                if suffix != prefix {
+                    out = out.replace(&suffix, "[chave]");
+                }
+            }
+        }
+    }
+    scrub(&out)
 }
 
 fn is_hex(s: &str) -> bool {
@@ -221,5 +288,25 @@ mod tests {
         let clean = redact(&text, key);
         assert!(!clean.contains(key));
         assert!(clean.contains("[chave]"));
+    }
+
+    #[test]
+    fn redact_tira_chave_ecoada_pelo_provedor() {
+        let key = "sk-proj-FULLSECRETKEYVALUE1234567890";
+        let upstream = format!(
+            r#"{{"error":{{"message":"Incorrect API key provided: {key}. You can find your API key at https://platform.openai.com/account/api-keys."}}}}"#
+        );
+        let clean = redact(&upstream, key);
+        assert!(!clean.contains(key), "{clean}");
+        assert!(!clean.contains("FULLSECRETKEYVALUE"), "{clean}");
+        assert!(clean.contains("[chave]"));
+    }
+
+    #[test]
+    fn scrub_tira_chave_mesmo_sem_conhecer_o_valor() {
+        let leaked = "falhou com sk-ant-api03-VAZOUACHAVEINTEIRA123 e AIzaSyVAZOUOUTRA1234567890";
+        let clean = scrub(leaked);
+        assert!(!clean.contains("VAZOUACHAVEINTEIRA"));
+        assert!(!clean.contains("AIzaSyVAZOUOUTRA"));
     }
 }

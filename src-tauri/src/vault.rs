@@ -45,11 +45,11 @@ impl From<VaultRow> for VaultEntry {
             model: r.model,
             created_at: r.created_at,
             last_ok: r.last_ok,
-            last_error: r.last_error,
+            last_error: r.last_error.map(|e| detect::scrub(&e)),
             last_tested_at: r.last_tested_at,
             last_latency_ms: r.last_latency_ms,
-            last_reply: r.last_reply,
-            detect_note: r.detect_note,
+            last_reply: r.last_reply.map(|e| detect::scrub(&e)),
+            detect_note: detect::scrub(&r.detect_note),
         }
     }
 }
@@ -167,7 +167,7 @@ pub fn list(db: &Database) -> AppResult<Vec<VaultEntry>> {
 }
 
 pub fn update_probe(db: &Database, id: &str, provider: &str, model: &str, note: &str) -> AppResult<VaultEntry> {
-    db.vault_index_set_probe(id, provider, model, note)?;
+    db.vault_index_set_probe(id, provider, model, &detect::scrub(note))?;
     db.vault_index_get(id)?
         .map(VaultEntry::from)
         .ok_or_else(|| AppError::Invalid("Chave não encontrada.".into()))

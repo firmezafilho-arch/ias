@@ -54,12 +54,13 @@ fn api_message(body: &str) -> Option<String> {
 fn http_error(status: reqwest::StatusCode, body: &str, key: &str) -> String {
     let clean = detect::redact(body, key);
     let detail = api_message(&clean).unwrap_or_else(|| clip(&clean, 180));
-    match status.as_u16() {
+    let raw = match status.as_u16() {
         401 | 403 => format!("A API recusou a chave. {detail}"),
         404 => format!("Endpoint não encontrado. {detail}"),
         429 => format!("Limite de uso atingido. {detail}"),
         _ => format!("A API respondeu {}. {detail}", status.as_u16()),
-    }
+    };
+    detect::redact(&raw, key)
 }
 
 async fn send(req: reqwest::RequestBuilder, key: &str) -> AppResult<(reqwest::StatusCode, String)> {
@@ -188,7 +189,7 @@ pub async fn probe_one(client: &reqwest::Client, provider_id: &str, key: &str) -
             models: vec![],
             latency_ms: started.elapsed().as_millis() as u64,
             note: String::new(),
-            error: Some(e.to_string()),
+            error: Some(detect::redact(&e.to_string(), key)),
         },
     }
 }
@@ -375,7 +376,7 @@ pub async fn chat(
             provider_name: provider.name.into(),
             model: model.into(),
             latency_ms: started.elapsed().as_millis() as u64,
-            reply: reply.trim().to_string(),
+            reply: detect::redact(reply.trim(), key),
             error: None,
         },
         Err(error) => ChatResult {
@@ -461,6 +462,41 @@ mod tests {
         assert!(msg.contains("recusou"));
         assert!(!msg.contains("bad-key-xxxxxx"));
         assert!(!msg.contains("{"));
+    }
+
+    #[tokio::test]
+    async fn chave_no_erro_upstream_nao_aparece_no_resultado() {
+        let server = MockServer::start().await;
+        let key = "sk-proj-FULLSECRETKEYVALUE1234567890abcd";
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+                "error": {
+                    "message": format!("Incorrect API key provided: {key}. You can find your API key at https://platform.openai.com/account/api-keys."),
+                    "type": "invalid_request_error",
+                    "code": "invalid_api_key"
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let client = reqwest::Client::new();
+        let url = format!("{}/chat/completions", server.uri());
+        let resp = client
+            .post(url)
+            .bearer_auth(key)
+            .json(&json!({"model":"gpt-4o-mini","messages":[{"role":"user","content":"ok"}]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 401);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains(key), "o mock precisa ecoar a chave para o teste valer");
+
+        let shown = http_error(reqwest::StatusCode::UNAUTHORIZED, &body, key);
+        assert!(!shown.contains(key), "a chave vazou no texto da interface: {shown}");
+        assert!(!shown.contains("FULLSECRETKEYVALUE"), "um trecho da chave vazou: {shown}");
+        assert!(shown.contains("recusou") || shown.contains("[chave]"), "{shown}");
     }
 
     #[test]

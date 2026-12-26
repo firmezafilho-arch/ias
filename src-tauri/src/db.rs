@@ -151,6 +151,7 @@ impl Database {
         detect_note: &str,
     ) -> AppResult<()> {
         let conn = self.conn.lock().expect("db lock");
+        let detect_note = crate::detect::scrub(detect_note);
         conn.execute(
             "UPDATE vault_index SET provider = ?2, model = ?3, detect_note = ?4 WHERE id = ?1",
             params![id, provider, model, detect_note],
@@ -169,6 +170,8 @@ impl Database {
         model: &str,
     ) -> AppResult<()> {
         let conn = self.conn.lock().expect("db lock");
+        let error = error.map(crate::detect::scrub);
+        let reply = reply.map(crate::detect::scrub);
         conn.execute(
             "UPDATE vault_index SET
                last_ok = ?2,
